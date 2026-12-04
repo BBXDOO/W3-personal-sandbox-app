@@ -189,7 +189,7 @@ final class TerminalTransport {
             JSONObject result = new JSONObject();
             try {
                 if (!("GET".equals(method) || "POST".equals(method))
-                    || !path.matches("/(health|city/(tree|file)|sessions|sessions/[a-f0-9]{32}/(input|resize|close|files|read|output(?:\\?offset=[0-9]+)?))"))
+                    || !path.matches("/(health|city/(tree|file|flow)|sessions|sessions/[a-f0-9]{32}/(input|resize|close|files|read|output(?:\\?offset=[0-9]+)?))"))
                     throw new IllegalArgumentException("Unsupported terminal request");
                 result.put("body", exchange(method, path, body));
                 result.put("ok", true);
@@ -205,7 +205,7 @@ final class TerminalTransport {
     private JSONObject exchange(String method, String path, String body) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL("http://127.0.0.1:8766" + path).openConnection();
         connection.setConnectTimeout(2000);
-        connection.setReadTimeout(4000);
+        connection.setReadTimeout("/city/flow".equals(path) ? 8000 : 4000);
         connection.setInstanceFollowRedirects(false);
         connection.setRequestMethod(method);
         connection.setRequestProperty("Authorization", "Bearer " + token);

@@ -81,6 +81,52 @@ class TerminalIntegration(unittest.TestCase):
         with self.assertRaises(HTTPError):
             self.request('POST', f'/sessions/{session}/input', {'data': 3})
 
+    def test_city_flow_has_only_resolved_local_refs_and_correct_direction(self):
+        repo = self.root / 'flow'
+        repo.mkdir()
+        def git(*args):
+            subprocess.run(['git','-C',str(repo),*args],check=True,capture_output=True)
+        git('init','-q')
+        git('config','user.name','HBTCity Flow test')
+        git('config','user.email','test@invalid.example')
+        files = {
+            'docs/start.md': '[Core](core.md#explain)\n[External](https://domain.invalid)\n~~~txt\n[fake](ignored.md)\n~~~\n',
+            'docs/core.md': '---\nDERIVED_FROM:\n  - docs/basis.md\n---\n[Next](done.md)\n',
+            'docs/basis.md': '# Source\n',
+            'docs/done.md': '# Done\n',
+            'docs/ignored.md': '# Example only\n',
+            'code/main.py': 'from . import helper\nimport missing_mod\n',
+            'code/helper.py': 'raise RuntimeError("Must never run")\n',
+            'web/start.ts': '/*\nimport "./hidden"\n*/\nimport { next } from "./next";\n',
+            'web/next.ts': 'export const next = 3;\n',
+            'web/hidden.ts': 'export const fake = 4;\n',
+        }
+        for path, content in files.items():
+            dest = repo / path
+            dest.parent.mkdir(exist_ok=True)
+            dest.write_text(content, encoding='utf-8')
+        git('add','.')
+        git('commit','-qm','flow fixtures')
+        base = {'root': str(repo)}
+        frozen = self.request('POST','/city/tree',base)['revision']
+        pinned = dict(base,revision=frozen)
+        self.assertIn('hbtcity-flow-v1', self.request('GET','/health')['capabilities'])
+        (repo/'docs/start.md').write_text('not committed',encoding='utf-8')
+        for path, expected in (
+            ('docs/core.md', {('docs/start.md','docs/core.md','link'),('docs/basis.md','docs/core.md','derived'),('docs/core.md','docs/done.md','link')}),
+            ('docs/ignored.md', set()),
+            ('code/helper.py', {('code/main.py','code/helper.py','import')}),
+            ('web/start.ts', {('web/start.ts','web/next.ts','import')}),
+        ):
+            with self.subTest(path=path):
+                graph = self.request('POST','/city/flow',dict(pinned,path=path))
+                self.assertEqual(graph['revision'],frozen)
+                self.assertEqual({(x['source'],x['target'],x['kind']) for x in graph['edges']},expected)
+                self.assertTrue(all(x['line'] > 0 and x['evidence'] in files for x in graph['edges']))
+        for request, token in ((dict(pinned,path='../token'),None),(dict(base,path='docs/core.md'),None),(dict(pinned,path='docs/core.md'),'wrong')):
+            with self.assertRaises(HTTPError):
+                self.request('POST','/city/flow',request,token=token)
+
     def test_city_reads_pinned_local_git_only(self):
         repo = self.root / 'city'
         repo.mkdir()

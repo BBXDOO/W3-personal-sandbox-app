@@ -1,4 +1,4 @@
-import{r as M,j as _,e as Ls,g as Dn}from"./index-Ck9AF96D.js";import{a as Ae,t as Ss}from"./terminalClient-CCWT3UbR.js";/**
+import{r as M,j as _,e as Ls,g as Dn}from"./index-iH-oZb_N.js";import{a as Ae,t as Ss}from"./terminalClient-CCWT3UbR.js";/**
  * Copyright (c) 2014-2024 The xterm.js authors. All rights reserved.
  * @license MIT
  *

@@ -1,11 +1,13 @@
 """Authenticated, loopback-only PTY transport for the Android Sandbox bridge."""
 import argparse
+import ast
 import base64
 import fcntl
 import hmac
 import json
 import os
 from pathlib import Path
+import posixpath
 import pty
 import re
 import signal
@@ -15,8 +17,9 @@ import struct
 import subprocess
 import termios
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 import uuid
 
 BUFFER_SIZE = 1024 * 1024
@@ -80,16 +83,16 @@ def read_file(body, default_root):
 
 
 # HBTCity uses only committed objects. No shell, working-tree reads, or remote fetch.
-def city_git(root, *args):
+def city_git(root, *args, literal=True):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_NO_LAZY_FETCH='1', GIT_NO_REPLACE_OBJECTS='1', GIT_TERMINAL_PROMPT='0',
                GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
     return subprocess.check_output(
-        ['git', '--literal-pathspecs', '-c', 'protocol.allow=never', '-C', str(root), *args],
+        ['git', *(['--literal-pathspecs'] if literal else ()), '-c', 'protocol.allow=never', '-C', str(root), *args],
         env=env, stderr=subprocess.DEVNULL, timeout=3)
 
 
-def city_snapshot(body, read=False):
+def city_snapshot(body, read=False, flow=False):
     chosen = body.get('root', '~/W3_HB_team_BXCGICOG')
     if not isinstance(chosen, str) or not chosen.strip() or len(chosen) > 4096:
         raise ValueError('ระบุโฟลเดอร์ Git ใน Termux')
@@ -99,7 +102,7 @@ def city_snapshot(body, read=False):
     revision = body.get('revision', '')
     if revision and (not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision)):
         raise ValueError('Invalid Git revision')
-    if read and not revision:
+    if (read or flow) and not revision:
         raise ValueError('Select a snapshot first')
     sha = city_git(root, 'rev-parse', '--verify', (revision or 'HEAD') + '^{commit}').decode().strip()
     if revision and revision != sha:
@@ -108,6 +111,8 @@ def city_snapshot(body, read=False):
     if (not isinstance(path, str) or len(path) > 4096 or '\0' in path
             or (path and any(part in ('', '.', '..') for part in path.split('/')))):
         raise ValueError('Invalid Git path')
+    if flow:
+        return city_flow(root, sha, path)
     if read:
         if not path:
             raise ValueError('Select a regular text file')
@@ -159,6 +164,193 @@ def city_snapshot(body, read=False):
     following = offset + len(page)
     return dict(root=str(root), revision=sha, entries=page, total=len(rows),
                 nextOffset=following if following < len(rows) else None)
+
+FLOW_FILE_TYPES = ('.md', '.markdown', '.py', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs')
+FLOW_EDGE_LIMIT = 48
+FLOW_SCAN_LIMIT = 40
+
+
+def flow_path(directory, spec, known, variants=('',), root_first=False):
+    """Resolve a literal reference to an existing regular tracked path."""
+    if not spec or '\\' in spec or re.match(r'^(?:[A-Za-z][A-Za-z0-9+.-]*:|//|#)', spec):
+        return None
+    spec = unquote(spec.split('#', 1)[0].split('?', 1)[0])
+    if not spec or '\0' in spec:
+        return None
+    if spec.startswith('/'):
+        bases = (spec.lstrip('/'),)
+    elif spec.startswith('.'):
+        bases = (posixpath.join(directory, spec),)
+    elif root_first:
+        bases = (spec, posixpath.join(directory, spec))
+    else:
+        bases = (posixpath.join(directory, spec),)
+    for base in bases:
+        base = posixpath.normpath(base)
+        if base in ('.', '..') or base.startswith('../'):
+            continue
+        for suffix in variants:
+            if base + suffix in known:
+                return base + suffix
+    return None
+
+
+def flow_refs(path, content, known):
+    parent = posixpath.dirname(path)
+    if path.lower().endswith(('.md', '.markdown')):
+        fenced, front, derived = '', False, False
+        for line_no, line in enumerate(content.splitlines(), 1):
+            short = line.strip()
+            if line_no == 1 and short == '---':
+                front = True
+                continue
+            if front:
+                if short == '---':
+                    front = derived = False
+                    continue
+                header = re.match(r'^DERIVED_FROM:\s*(.*)$', line)
+                if header:
+                    derived = not header[1] or header[1] == '['
+                    for value in header[1].strip('[] ').split(',') if header[1] != '[' else ():
+                        dest = flow_path(parent, value.strip(" \"'"), known, root_first=True)
+                        if dest and dest != path:
+                            yield dict(source=dest, target=path, kind='derived', evidence=path, line=line_no)
+                    continue
+                m = re.match(r'^\s*-\s+(.+)$', line) if derived else None
+                if m:
+                    dest = flow_path(parent, m[1].strip(" \"'"), known, root_first=True)
+                    if dest and dest != path:
+                        yield dict(source=dest, target=path, kind='derived', evidence=path, line=line_no)
+                elif short and not line[0].isspace():
+                    derived = False
+                continue
+            marker = re.match(r'^\s*(' + chr(96)*3 + r'+|~~~+)', line)
+            if marker:
+                if not fenced:
+                    fenced = marker[1]
+                elif marker[1].startswith(fenced):
+                    fenced = ''
+                continue
+            if fenced:
+                continue
+            clean = re.sub(chr(96) + r'[^' + chr(96) + r']*' + chr(96), '', line)
+            for m in re.finditer(r'(?<!!)\[[^\]\n]+\]\(\s*(?:<([^>\n]+)>|([^\s)]+))', clean):
+                dest = flow_path(parent, m[1] or m[2], known)
+                if dest and dest != path:
+                    yield dict(source=path, target=dest, kind='link', evidence=path, line=line_no)
+    elif path.lower().endswith('.py'):
+        try:
+            parsed = ast.parse(content)
+        except (SyntaxError, ValueError, RecursionError):
+            return
+        for node in ast.walk(parsed):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            if isinstance(node, ast.Import):
+                specs = [(x.name.replace('.', '/'), True) for x in node.names]
+            else:
+                mod = (node.module or '').replace('.', '/')
+                stem = ('./' + '../' * (node.level - 1)) if node.level else ''
+                specs = [(stem + ((mod + '/') if mod else '') + x.name, not node.level) for x in node.names if x.name != '*']
+                if mod:
+                    specs.append((stem + mod, not node.level))
+            for spec, absolute in specs:
+                variants = ('.py', '/__init__.py')
+                dest = flow_path(parent, spec, known, variants, root_first=absolute)
+                if not dest and absolute:
+                    dest = flow_path('', 'src/' + spec, known, variants, root_first=True)
+                if dest and dest != path:
+                    yield dict(source=path, target=dest, kind='import', evidence=path, line=node.lineno)
+    elif path.lower().endswith(FLOW_FILE_TYPES):
+        content = re.sub(r'/\*.*?\*/', lambda m: ''.join('\n' if c == '\n' else ' ' for c in m[0]), content, flags=re.S)
+        # Static relative imports/exports only, not aliases or dynamic expressions.
+        for m in re.finditer(r"(?m)^[ \t]*(?:import|export)\s+(?:[^;'\"\\]{0,500}?\bfrom\s+)?['\"](\.{1,2}/[^'\"\n]+)['\"]", content):
+            dest = flow_path(parent, m[1], known, ('', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx', '/index.js'))
+            if dest and dest != path:
+                yield dict(source=path, target=dest, kind='import', evidence=path, line=content.count('\n', 0, m.start()) + 1)
+
+
+def city_flow(root, sha, path):
+    raw = city_git(root, 'ls-tree', '-r', '-z', '-l', sha)
+    known = {}
+    for row in raw.split(b'\0'):
+        if not row:
+            continue
+        meta, n = row.split(b'\t', 1)
+        mode, kind, oid, size = meta.decode().split()
+        if kind == 'blob' and mode in ('100644', '100755'):
+            try:
+                known[n.decode('utf-8')] = (oid, int(size))
+            except (UnicodeDecodeError, ValueError):
+                pass
+    if path not in known:
+        raise ValueError('เลือกไฟล์ที่ Git ติดตามเพื่อดูโฟลว')
+    hits, seen = [], set()
+    remaining_bytes = 150000
+    edge_limited = False
+
+    def collect(candidate):
+        nonlocal remaining_bytes, edge_limited
+        oid, size = known[candidate]
+        if size > FILE_LIMIT or not candidate.lower().endswith(FLOW_FILE_TYPES):
+            return
+        try:
+            data = city_git(root, 'cat-file', 'blob', oid).decode('utf-8-sig')
+        except UnicodeError:
+            return
+        for edge in flow_refs(candidate, data, known):
+            if path not in (edge['source'], edge['target']):
+                continue
+            key = tuple(edge[k] for k in ('source', 'target', 'kind'))
+            if key not in seen:
+                byte_cost = len(json.dumps(edge))
+                if len(hits) >= FLOW_EDGE_LIMIT or byte_cost > remaining_bytes:
+                    edge_limited = True
+                    return
+                remaining_bytes -= byte_cost
+                seen.add(key)
+                hits.append(edge)
+
+    collect(path)
+    leaf = posixpath.basename(path)
+    stem = posixpath.splitext(leaf)[0]
+    # grep is only a fast candidate filter; a parsed resolved path supplies each edge.
+    tokens = {leaf, path}
+    if stem and stem != '__init__':
+        tokens.add(stem)
+    elif stem == '__init__' and '/' in path:
+        tokens.add(posixpath.basename(posixpath.dirname(path)))
+    grep_timed_out = False
+    try:
+        picked = city_git(root, 'grep', '-I', '-l', '-z', '-F', '--full-name',
+                          *(item for tok in sorted(tokens) for item in ('-e', tok)), sha, '--',
+                          *(glob for s in FLOW_FILE_TYPES for glob in ('*' + s, '*'+ s.upper())), literal=False)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        picked = b''
+    except subprocess.TimeoutExpired:
+        picked = b''
+        grep_timed_out = True
+    candidates = []
+    for row in picked.split(b'\0'):
+        try:
+            n = row.decode('utf-8').partition(':')[2]
+        except UnicodeDecodeError:
+            continue
+        if n != path and n in known and known[n][1] <= FILE_LIMIT:
+            candidates.append(n)
+    candidates = sorted(set(candidates), key=lambda p: (posixpath.dirname(p) != posixpath.dirname(path), p))
+    count = 0
+    budget = time.monotonic() + 2.2
+    for candidate in candidates[:FLOW_SCAN_LIMIT]:
+        if edge_limited or time.monotonic() >= budget:
+            break
+        collect(candidate)
+        count += 1
+    return dict(revision=sha, focus=path, edges=hits[:FLOW_EDGE_LIMIT],
+                partial=len(candidates) > count or edge_limited or grep_timed_out,
+                sourceSkipped=known[path][1] > FILE_LIMIT or not path.lower().endswith(FLOW_FILE_TYPES))
 
 
 class Session:
@@ -259,10 +451,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ValueError('JSON object required')
             if self.command == 'GET' and url.path == '/health':
-                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['files-v1', 'hbtcity-v1']))
+                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['files-v1', 'hbtcity-v1', 'hbtcity-flow-v1']))
                 return
-            if self.command == 'POST' and url.path in ('/city/tree', '/city/file'):
-                self.reply(200, city_snapshot(body, read=url.path == '/city/file'))
+            if self.command == 'POST' and url.path in ('/city/tree', '/city/file', '/city/flow'):
+                self.reply(200, city_snapshot(body, read=url.path == '/city/file', flow=url.path == '/city/flow'))
                 return
             if url.path == '/sessions':
                 with self.server.sessions_lock:
