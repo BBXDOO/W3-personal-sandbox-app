@@ -1,4 +1,4 @@
-W3 Personal Sandbox v70 (0.70)
+W3 Personal Sandbox v71 (0.71)
 
 This repository contains the React/TypeScript source in web/ and the Android project at its root.
 Use Node.js 24, Python 3, JDK 17, Android SDK 35 and Gradle 8.9.

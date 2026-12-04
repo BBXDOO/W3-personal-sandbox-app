@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { SplitLayout60_40 } from '../../ui/layout/SplitLayout60_40';
+import CityFlow, { type CityGraph } from './CityFlow';
 import { terminalBridge, terminalRequest } from '../terminal/terminalClient';
 
 type Entry = { path: string; kind: 'folder' | 'file'; readable: boolean };
@@ -25,6 +26,11 @@ export default function HBTCity({ projectId }: { projectId: string }) {
   const [saved, setSaved] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [graph, setGraph] = useState<CityGraph>();
+  const [graphOpen, setGraphOpen] = useState(false);
+  const [graphBusy, setGraphBusy] = useState(false);
+  const [graphError, setGraphError] = useState('');
+  const graphRequest = useRef(0);
   const request = useRef(0);
   const preview = useRef(0);
   const bridge = terminalBridge();
@@ -35,6 +41,7 @@ export default function HBTCity({ projectId }: { projectId: string }) {
     window.addEventListener('w3-terminal-setup', listener);
     return () => {
       request.current++;
+      graphRequest.current++;
       preview.current++;
       window.removeEventListener('w3-terminal-setup', listener);
     };
@@ -60,6 +67,10 @@ export default function HBTCity({ projectId }: { projectId: string }) {
       setFolder(path);
       setActiveQuery(term);
       if (!offset) {
+        ++graphRequest.current;
+        setGraphOpen(false);
+        setGraphBusy(false);
+        setGraph(undefined);
         ++preview.current;
         setPicked(undefined);
         setContent('');
@@ -104,6 +115,35 @@ export default function HBTCity({ projectId }: { projectId: string }) {
     }
   }
 
+  async function openFlow(path: string) {
+    if (!tree) return;
+    const serial = ++graphRequest.current;
+    setGraphBusy(true);
+    setGraphOpen(true);
+    setGraphError('');
+    try {
+      const health = await terminalRequest<{capabilities?: string[]}>('GET', '/health');
+      if (!health.capabilities?.includes('hbtcity-flow-v1')) {
+        throw new Error('ต้องเริ่มบริการ Terminal รุ่นใหม่เพื่ออ่านโฟลว: หยุดบริการเดิมใน Termux แล้วกดเตรียม Terminal');
+      }
+      const data = await terminalRequest<CityGraph>('POST', '/city/flow', {
+        root: tree.root, revision: tree.revision, path,
+      });
+      if (serial === graphRequest.current) setGraph(data);
+    } catch (e) {
+      if (serial === graphRequest.current) setGraphError(e instanceof Error ? e.message : 'อ่านโฟลวไม่สำเร็จ');
+    } finally {
+      if (serial === graphRequest.current) setGraphBusy(false);
+    }
+  }
+
+  function closeFlow() {
+    ++graphRequest.current;
+    setGraphOpen(false);
+    setGraphBusy(false);
+    setGraph(undefined);
+  }
+
   function saveNote() {
     if (!tree || !picked) return;
     try {
@@ -135,7 +175,15 @@ export default function HBTCity({ projectId }: { projectId: string }) {
       {!tree && <p className="text-sm">ถ้ารีโป้อยู่คนละโฟลเดอร์ ให้เปิด «รายการ / เพิ่ม» เพื่อเปลี่ยนพาธ</p>}
       {status && <p role="status">{status}</p>}
       {busy && <p role="status">กำลังอ่าน Git ในเครื่อง…</p>}
-      {tree && <>
+      {tree && graphOpen && <div className="space-y-2">
+        <button type="button" className={buttonStyle} onClick={closeFlow}>← กลับแผนที่ตึก</button>
+        {graphBusy && <p role="status">กำลังอ่านเส้นจาก Git ในเครื่อง…</p>}
+        {graphError && <p role="status">{graphError}</p>}
+        {graphError && <button type="button" className={buttonStyle} disabled={!bridge} onClick={() => bridge?.prepareTerminal()}>เตรียม Terminal</button>}
+        {graph && <CityFlow data={graph} onSelect={path=>void openFlow(path)}
+          onOpen={path=>void pick({path, kind:'file', readable:true})} />}
+      </div>}
+      {tree && !graphOpen && <>
         <p className="break-all text-sm">Commit {tree.revision.slice(0, 12)} · {tree.total.toLocaleString()} {activeQuery ? 'รายการที่พบ' : 'รายการในโฟลเดอร์'}</p>
         <div className="flex flex-wrap gap-1" aria-label="พาธ Git">
           <button type="button" className={buttonStyle} disabled={busy} onClick={() => { setQuery(''); void load('', ''); }}>Root</button>
@@ -161,6 +209,8 @@ export default function HBTCity({ projectId }: { projectId: string }) {
             </button>
             {entry.kind === 'folder' && <button type="button" className={buttonStyle + ' text-xs'} disabled={busy}
               onClick={() => void pick(entry)}>รายละเอียด</button>}
+            {entry.kind === 'file' && <button type="button" className={buttonStyle + ' text-xs'} disabled={busy}
+              aria-label={'โฟลวของ ' + entry.path} onClick={() => void openFlow(entry.path)}>โฟลว</button>}
           </div>)}
         </div>
         {tree.nextOffset !== null && <button type="button" className={buttonStyle} disabled={busy}
@@ -171,6 +221,7 @@ export default function HBTCity({ projectId }: { projectId: string }) {
       <h3 className="font-bold">พรีวิวและบันทึกในเครื่อง</h3>
       {!picked ? <p>เลือกห้องหรือกดรายละเอียดของตึก แล้วลากแถบนี้ขึ้นเพื่อดูและบันทึก</p> : <>
         <p className="break-all">{picked.path}</p>
+        {picked.kind === 'file' && !graphOpen && <button type="button" className={buttonStyle} onClick={() => void openFlow(picked.path)}>เปิดแผนภาพโฟลว</button>}
         {fileError && <p role="status">{fileError}</p>}
         {loadedText && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all">{content}</pre>}
         <label className="block">ป้ายใน Sandbox<input className={inputStyle} value={label} maxLength={120}

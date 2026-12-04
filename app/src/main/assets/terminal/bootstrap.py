@@ -18,7 +18,7 @@ try:
         health = json.load(response)
     if health.get('service') != 'w3-terminal' or health.get('protocol') != 1:
         raise SystemExit('Port 8766 is in use by another service. Stop that service first.')
-    if not {'files-v1', 'hbtcity-v1'}.issubset(health.get('capabilities', [])):
+    if not {'files-v1', 'hbtcity-v1', 'hbtcity-flow-v1'}.issubset(health.get('capabilities', [])):
         raise SystemExit('W3 Terminal needs an update for Explorer and HBTCity. In the ORIGINAL Termux service tab press Ctrl+C, then paste this setup command again. Running shell sessions will end; repository files are kept.')
     print('W3 Terminal is already running. Return to Sandbox and tap Connect.')
     raise SystemExit(0)
