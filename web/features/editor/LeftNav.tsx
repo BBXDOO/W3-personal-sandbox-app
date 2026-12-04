@@ -32,6 +32,7 @@ export const LeftNav: React.FC<LeftNavProps> = ({
     { id: 'rule', label: 'กฎ' },
     { id: 'commonPlay', label: 'คำสั่ง' },
     { id: 'play', label: 'ทดลอง' },
+    { id: 'hbtcity', label: 'HBTCity' },
   ];
 
   return (

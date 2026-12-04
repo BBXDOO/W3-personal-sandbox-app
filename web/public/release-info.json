@@ -1,9 +1,9 @@
 {
   "schema": "w3.sandbox.manual-release.v1",
-  "versionCode": 69,
-  "versionName": "0.69",
-  "manualSha256": "693cd0c0267b2571267786cb1ce5395445ba7e453dacf174ef530a3d3030e690",
-  "sourceSha256": "c38e3ab0848144ade215fc4eed5563046d152f1b9483244869196bc24665b3b3",
+  "versionCode": 70,
+  "versionName": "0.70",
+  "manualSha256": "bb8836d9c44f6e505d84ac8d3a80c8fad582279f2b6ecf205949e4329980eabb",
+  "sourceSha256": "517145933a0007a9adc396e388d0ca6c9c4178081cf03d700c1a4f2380b47300",
   "menus": [
     "home",
     "story",
@@ -16,6 +16,7 @@
     "rule",
     "commonPlay",
     "play",
+    "hbtcity",
     "library",
     "shared",
     "battle",

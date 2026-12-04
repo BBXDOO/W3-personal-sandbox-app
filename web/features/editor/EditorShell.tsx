@@ -22,6 +22,7 @@ import { MonitorCore } from '../../ui/components/MonitorCore';
 import { generateId, deepClone } from '../../core/utils';
 import { exportStory } from '../../core/storage';
 
+const HBTCity = lazy(() => import('../hbtcity/HBTCity'));
 const TerminalWorkspace = lazy(() => import('../terminal/TerminalWorkspace'));
 
 interface EditorShellProps {
@@ -248,6 +249,7 @@ export const EditorShell: React.FC<EditorShellProps> = ({ story: initialStory, o
     const commonProps = { story, onChange: updateStory, toolActions };
 
     switch (activeTab) {
+      case 'hbtcity': return <Suspense fallback={<p role="status">กำลังเปิด HBTCity…</p>}><HBTCity key={story.storyId} projectId={story.storyId} /></Suspense>;
       case 'terminal': return <Suspense fallback={<p role="status">กำลังเปิด Terminal…</p>}><TerminalWorkspace key={story.storyId} story={story} onStoryChange={updateStory} /></Suspense>;
       case 'home': return <DashboardTab {...commonProps} />;
       case 'story': return <StoryTab {...commonProps} navigationTarget={navigationTarget} onCommit={handleSave} onCommitChange={commitStoryChange} saveState={saveError ? 'error' : isDirty ? 'pending' : 'saved'} />;

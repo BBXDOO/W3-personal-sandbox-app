@@ -2,6 +2,7 @@ import React from 'react';
 import { TabId } from '../../types';
 
 const paths: Record<TabId | 'ai' | 'search' | 'add' | 'export', React.ReactNode> = {
+  hbtcity: <><path d="M3 21V8h7v13M10 21V3h7v18M17 21v-9h4v9M2 21h20"/><path d="M6 11h1m-1 4h1m6-8h1m-1 4h1m-1 4h1"/></>,
   terminal: <><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M6 7l3 3-3 3M12 13h5"/></>,
   search: <><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></>,
   add: <path d="M12 4v16M4 12h16"/>,
