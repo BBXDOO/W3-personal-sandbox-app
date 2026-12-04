@@ -81,6 +81,51 @@ class TerminalIntegration(unittest.TestCase):
         with self.assertRaises(HTTPError):
             self.request('POST', f'/sessions/{session}/input', {'data': 3})
 
+    def test_city_reads_pinned_local_git_only(self):
+        repo = self.root / 'city'
+        repo.mkdir()
+        def git(*args):
+            subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True)
+        git('init', '-q')
+        git('config', 'user.name', 'HBTCity test')
+        git('config', 'user.email', 'test@invalid.example')
+        (repo / 'เขต').mkdir()
+        (repo / 'เขต' / 'ห้อง.txt').write_text('รุ่นแรก', encoding='utf-8')
+        (repo / 'link.txt').symlink_to('/etc/hosts')
+        (repo / 'large.txt').write_text('a' * 32769)
+        for i in range(103):
+            (repo / f'file-{i:03}.txt').write_text(str(i))
+        git('add', '.')
+        git('commit', '-qm', 'first')
+        base = {'root': str(repo)}
+        self.assertIn('hbtcity-v1', self.request('GET', '/health')['capabilities'])
+        with self.assertRaises(HTTPError) as denied:
+            self.request('POST', '/city/tree', base, token='wrong')
+        self.assertEqual(denied.exception.code, 401)
+        root = self.request('POST', '/city/tree', base)
+        self.assertEqual(root['entries'][0]['path'], 'เขต')
+        self.assertEqual(len(root['entries']), 100)
+        pinned = dict(base, revision=root['revision'])
+        next_page = self.request('POST', '/city/tree', dict(pinned, offset=root['nextOffset']))
+        self.assertEqual(len(next_page['entries']), 6)
+        folder = self.request('POST', '/city/tree', dict(pinned, path='เขต'))
+        self.assertEqual(folder['entries'][0]['path'], 'เขต/ห้อง.txt')
+        search = self.request('POST', '/city/tree', dict(pinned, query='ห้อง'))
+        self.assertEqual(search['total'], 1)
+        (repo / 'เขต' / 'ห้อง.txt').write_text('รุ่นสอง', encoding='utf-8')
+        git('add', '.')
+        git('commit', '-qm', 'second')
+        (repo / 'local.txt').write_text('not tracked')
+        (repo / 'เขต' / 'ห้อง.txt').write_text('not committed')
+        self.assertEqual(self.request('POST', '/city/file', dict(pinned, path='เขต/ห้อง.txt'))['content'], 'รุ่นแรก')
+        current = self.request('POST', '/city/tree', base)
+        self.assertNotEqual(current['revision'], root['revision'])
+        self.assertEqual(self.request('POST', '/city/file', dict(base, revision=current['revision'], path='เขต/ห้อง.txt'))['content'], 'รุ่นสอง')
+        for path in ('link.txt', 'large.txt', 'local.txt', '../token', '/etc/hosts'):
+            with self.subTest(path=path), self.assertRaises(HTTPError):
+                self.request('POST', '/city/file', dict(pinned, path=path))
+        self.assertEqual((repo / 'เขต' / 'ห้อง.txt').read_text(), 'not committed')
+
     def test_real_repo_python_state_interrupt_and_exit(self):
         repo = self.root / 'repo'
         repo.mkdir()

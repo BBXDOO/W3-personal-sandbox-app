@@ -7,10 +7,12 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import signal
 import shutil
 import stat
 import struct
+import subprocess
 import termios
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -75,6 +77,88 @@ def read_file(body, default_root):
         raise ValueError('Binary file; open it with a suitable tool in the shell')
     return dict(root=str(root), path=str(path.relative_to(root)), content=data.decode('utf-8-sig'),
                 size=len(data))
+
+
+# HBTCity uses only committed objects. No shell, working-tree reads, or remote fetch.
+def city_git(root, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_NO_LAZY_FETCH='1', GIT_NO_REPLACE_OBJECTS='1', GIT_TERMINAL_PROMPT='0',
+               GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
+    return subprocess.check_output(
+        ['git', '--literal-pathspecs', '-c', 'protocol.allow=never', '-C', str(root), *args],
+        env=env, stderr=subprocess.DEVNULL, timeout=3)
+
+
+def city_snapshot(body, read=False):
+    chosen = body.get('root', '~/W3_HB_team_BXCGICOG')
+    if not isinstance(chosen, str) or not chosen.strip() or len(chosen) > 4096:
+        raise ValueError('ระบุโฟลเดอร์ Git ใน Termux')
+    root = Path(chosen).expanduser().resolve(strict=True)
+    if not root.is_dir() or Path(os.fsdecode(city_git(root, 'rev-parse', '--show-toplevel').rstrip(b'\n'))).resolve() != root:
+        raise ValueError('เลือกโฟลเดอร์รากของรีโป้ Git')
+    revision = body.get('revision', '')
+    if revision and (not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision)):
+        raise ValueError('Invalid Git revision')
+    if read and not revision:
+        raise ValueError('Select a snapshot first')
+    sha = city_git(root, 'rev-parse', '--verify', (revision or 'HEAD') + '^{commit}').decode().strip()
+    if revision and revision != sha:
+        raise ValueError('Invalid Git commit')
+    path = body.get('path', '')
+    if (not isinstance(path, str) or len(path) > 4096 or '\0' in path
+            or (path and any(part in ('', '.', '..') for part in path.split('/')))):
+        raise ValueError('Invalid Git path')
+    if read:
+        if not path:
+            raise ValueError('Select a regular text file')
+        raw = city_git(root, 'ls-tree', '-z', sha, '--', path)
+        meta, sep, name = raw.removesuffix(b'\0').partition(b'\t')
+        parts = meta.split()
+        if not sep or name != os.fsencode(path) or len(parts) != 3 or parts[0] not in (b'100644', b'100755') or parts[1] != b'blob':
+            raise ValueError('เปิดได้เฉพาะไฟล์ข้อความปกติที่อยู่ใน commit')
+        oid = parts[2].decode()
+        if int(city_git(root, 'cat-file', '-s', oid)) > FILE_LIMIT:
+            raise ValueError('ไฟล์ใหญ่กว่า 32 KiB โปรดเปิดใน Terminal')
+        data = city_git(root, 'cat-file', 'blob', oid)
+        if b'\0' in data:
+            raise ValueError('ไม่สามารถพรีวิวไฟล์ไบนารี')
+        return dict(revision=sha, path=path, content=data.decode('utf-8-sig'))
+    query, offset = body.get('query', ''), body.get('offset', 0)
+    if not isinstance(query, str) or len(query) > 256 or type(offset) is not int or offset < 0:
+        raise ValueError('Invalid search')
+    # Directory browse is one level; search walks the committed tree.
+    tree = sha + (':' + path if path and not query else '')
+    args = ['ls-tree', '-z', '-l']
+    if query:
+        args += ['-r', '-t']
+    raw = city_git(root, *args, tree)
+    rows = []
+    for row in raw.split(b'\0'):
+        if not row:
+            continue
+        meta, name = row.split(b'\t', 1)
+        try:
+            name = name.decode('utf-8')
+        except UnicodeDecodeError:
+            continue
+        mode, kind, _oid, size = meta.decode().split()
+        if query and query.casefold() not in name.casefold():
+            continue
+        full = path + '/' + name if path and not query else name
+        rows.append(dict(path=full, kind='folder' if kind == 'tree' else 'file',
+                         readable=mode in ('100644', '100755') and size.isdigit() and int(size) <= FILE_LIMIT))
+    rows.sort(key=lambda x: (x['kind'] != 'folder', x['path'].casefold(), x['path']))
+    # Keep each response under the Android bridge's response limit even for long paths.
+    page = []
+    size = 0
+    for entry in rows[offset:offset + PAGE_SIZE]:
+        size += len(json.dumps(entry))
+        if size > 180000:
+            break
+        page.append(entry)
+    following = offset + len(page)
+    return dict(root=str(root), revision=sha, entries=page, total=len(rows),
+                nextOffset=following if following < len(rows) else None)
 
 
 class Session:
@@ -175,7 +259,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ValueError('JSON object required')
             if self.command == 'GET' and url.path == '/health':
-                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['files-v1']))
+                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['files-v1', 'hbtcity-v1']))
+                return
+            if self.command == 'POST' and url.path in ('/city/tree', '/city/file'):
+                self.reply(200, city_snapshot(body, read=url.path == '/city/file'))
                 return
             if url.path == '/sessions':
                 with self.server.sessions_lock:
@@ -235,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, dict(ok=True))
             else:
                 self.reply(404, dict(error='Unknown endpoint'))
+        except subprocess.SubprocessError:
+            self.reply(400, dict(error='อ่าน Git ในเครื่องไม่สำเร็จ โปรดตรวจพาธ รีโป้ และ commit ใน Termux'))
         except (ValueError, KeyError, TypeError, OSError, RuntimeError) as error:
             self.reply(400, dict(error=str(error)))
 
