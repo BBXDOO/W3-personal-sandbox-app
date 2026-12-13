@@ -152,6 +152,32 @@ class TerminalIntegration(unittest.TestCase):
         with self.assertRaises(HTTPError):
             self.request('POST', '/city/export-page', dict(key=imported['key']))
 
+    def test_city_export_selected_folders_preserves_paths_and_excludes_siblings(self):
+        repo = self.root / 'scoped'
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        selected = repo / 'protocol' / 'w3lgu'
+        selected.mkdir(parents=True)
+        (selected / 'README.md').write_text('latest')
+        (selected / 'nested').mkdir()
+        (repo / 'protocol' / 'sibling').mkdir()
+        (repo / 'outside').symlink_to(selected)
+        base = dict(root=str(repo))
+        root = self.request('POST', '/city/tree', dict(base, working=True))
+        self.assertEqual([entry['path'] for entry in root['entries']], ['protocol'])
+        exported = self.request('POST', '/city/export',
+                                dict(base, folders=['protocol/w3lgu/nested', 'protocol/w3lgu']))
+        try:
+            raw = self.request('POST', '/city/export-page', dict(key=exported['key']))['data']
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(raw))) as archive:
+                self.assertEqual(set(archive.namelist()),
+                                 {'repo/protocol/', 'repo/protocol/w3lgu/', 'repo/protocol/w3lgu/nested/',
+                                  'repo/protocol/w3lgu/README.md'})
+        finally:
+            self.request('POST', '/city/export-close', dict(key=exported['key']))
+        for path in ['../', '/tmp', '.git', 'outside', 'protocol/w3lgu/README.md']:
+            with self.subTest(path=path), self.assertRaises(HTTPError):
+                self.request('POST', '/city/export', dict(base, folders=[path]))
+
     def test_city_experiment_edits_and_reanalyzes_uncommitted_files(self):
         repo = self.root / 'experiment'
         subprocess.run(['git', 'init', '-q', str(repo)], check=True)

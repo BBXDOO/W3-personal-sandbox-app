@@ -51,12 +51,15 @@ async function saveRepository(repo: ProjectRepository, previous?: string) {
   } finally { db.close(); }
 }
 
-export async function importProjectRepository(id: string, root: string, previous: string | undefined,
+export async function appendProjectRepository(id: string, root: string, selected: string[] | undefined,
   progress: (percent: number) => void) {
+  const previous = await readProjectRepository(id);
   const health = await terminalRequest<{ capabilities: string[] }>('GET', '/health');
-  if (!health.capabilities.includes('hbtcity-export-v1')) throw new Error('เริ่มบริการ Terminal รุ่นใหม่ก่อนนำเข้า');
+  if (!health.capabilities.includes('hbtcity-export-folders-v1')) {
+    throw new Error('หยุดบริการ Terminal เดิมใน Termux แล้วเริ่มบริการรุ่นใหม่ก่อนนำเข้าโฟลเดอร์');
+  }
   const archive = await terminalRequest<{ key: string; root: string; bytes: number; count: number }>(
-    'POST', '/city/export', { root }, 40000);
+    'POST', '/city/export', { root, folders: selected }, 40000);
   try {
     if (!Number.isSafeInteger(archive.bytes) || archive.bytes < 22 || archive.bytes > 72 * 1024 * 1024) {
       throw new Error('ขนาดชุดนำเข้าไม่ถูกต้อง');
@@ -82,7 +85,15 @@ export async function importProjectRepository(id: string, root: string, previous
       if (name.endsWith('/')) folders.push(path);
       else files[path] = new Blob([Uint8Array.from(data)]);
     }
-    await saveRepository({ id, root: archive.root, version: crypto.randomUUID(), files, folders }, previous);
+    const nextFiles = { ...previous?.files, ...files };
+    const nextFolders = new Set([...(previous?.folders ?? []), ...folders]);
+    for (const folder of nextFolders) {
+      if (Object.hasOwn(nextFiles, folder)) {
+        throw new Error(`พาธชนกันระหว่างไฟล์กับโฟลเดอร์: ${folder}`);
+      }
+    }
+    await saveRepository({ id, root: previous?.root ?? archive.root, version: crypto.randomUUID(),
+      files: nextFiles, folders: [...nextFolders] }, previous?.version);
     return archive.count;
   } finally {
     void terminalRequest('POST', '/city/export-close', { key: archive.key }).catch(() => {});

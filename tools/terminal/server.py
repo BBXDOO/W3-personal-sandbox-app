@@ -109,21 +109,49 @@ EXPORT_LIMIT = 64 * 1024 * 1024
 EXPORT_PAGE = 180000
 
 
+def city_export_folders(root, requested):
+    if requested is None:
+        return [root]
+    if not isinstance(requested, list) or not 1 <= len(requested) <= 100:
+        raise ValueError('เลือกโฟลเดอร์ที่จะนำเข้า 1 ถึง 100 รายการ')
+    folders = set()
+    for name in requested:
+        if (not isinstance(name, str) or len(name) > 4096 or '\0' in name
+                or any(part in ('', '.', '..', '.git') for part in name.split('/'))):
+            raise ValueError('พาธโฟลเดอร์นำเข้าไม่ถูกต้อง')
+        folder = city_local_path(root, name)
+        if not folder.is_dir():
+            raise ValueError('เลือกโฟลเดอร์ภายในรีโป้')
+        folders.add(folder)
+    return [folder for folder in sorted(folders) if folders.isdisjoint(folder.parents)]
+
+
+def raise_walk_error(error):
+    raise error
+
+
 def city_export(body, action):
     if action == 'export':
         root = city_root(body)
+        folders = city_export_folders(root, body.get('folders'))
         key = uuid.uuid4().hex
         archive = Path(tempfile.gettempdir()) / ('w3-city-' + key)
         total = count = 0
         deadline = time.monotonic() + 30
         try:
             with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=1) as output:
-                for folder, dirs, files in os.walk(root):
+                archived_folders = {root}
+                for folder, dirs, files in (
+                    entry for start in folders for entry in os.walk(start, onerror=raise_walk_error)
+                ):
                     parent = Path(folder)
                     dirs[:] = [name for name in sorted(dirs)
                                if name != '.git' and not (parent / name).is_symlink()]
-                    if parent != root:
-                        output.writestr('repo/' + parent.relative_to(root).as_posix() + '/', b'')
+                    missing = [directory for directory in (parent, *parent.parents)
+                               if directory.is_relative_to(root) and directory not in archived_folders]
+                    for directory in reversed(missing):
+                        output.writestr('repo/' + directory.relative_to(root).as_posix() + '/', b'')
+                        archived_folders.add(directory)
                         count += 1
                     for name in sorted(files):
                         if name == '.git' or (parent / name).is_symlink():
@@ -659,7 +687,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ValueError('JSON object required')
             if self.command == 'GET' and url.path == '/health':
-                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['files-v1', 'hbtcity-v1', 'hbtcity-flow-v1', 'hbtcity-working-v1', 'hbtcity-export-v1']))
+                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['files-v1', 'hbtcity-v1', 'hbtcity-flow-v1', 'hbtcity-working-v1', 'hbtcity-export-v1', 'hbtcity-export-folders-v1']))
                 return
             if self.command == 'POST' and url.path in ('/city/export', '/city/export-page', '/city/export-close'):
                 self.reply(200, city_export(body, url.path.rsplit('/', 1)[1]))

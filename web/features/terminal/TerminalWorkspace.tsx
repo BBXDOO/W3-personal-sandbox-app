@@ -3,7 +3,8 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { terminalBridge, terminalRequest } from './terminalClient';
-import { importProjectRepository, readProjectRepository } from '../hbtcity/projectRepository';
+import { appendProjectRepository } from '../hbtcity/projectRepository';
+import ImportFolderPicker from './ImportFolderPicker';
 import RepositoryPane from './RepositoryPane';
 import QwenChat from './QwenChat';
 import type { StoryPack } from '../../types';
@@ -40,6 +41,7 @@ export default function TerminalWorkspace({ story, onStoryChange }: { story?: St
   const [copyText, setCopyText] = useState<string | null>(null);
   const copyField = useRef<HTMLTextAreaElement>(null);
   const [automatic, setAutomatic] = useState(true);
+  const [importSource, setImportSource] = useState<string>();
   const [sessionFormOpen, setSessionFormOpen] = useState(false);
   const bridge = terminalBridge();
   const report = (error: unknown) => {
@@ -234,14 +236,13 @@ export default function TerminalWorkspace({ story, onStoryChange }: { story?: St
   };
 
   const openCodeSelected = !!selected && window.localStorage?.getItem(OPENCODE_SESSION_KEY) === selected;
-  const importRepository = async (source: string) => {
+  const importRepository = async (source: string, folders?: string[]) => {
     if (!story || busy) return;
+    setImportSource(undefined);
     setBusy(true);
     try {
-      const existing = await readProjectRepository(story.storyId);
-      if (existing && !window.confirm('นำเข้าใหม่และแทนที่สำเนาในโปรเจกต์นี้หรือไม่? การแก้ไฟล์ในสำเนาเดิมจะถูกแทนที่')) return;
       setMessage('กำลังเตรียมไฟล์จาก Termux…');
-      const count = await importProjectRepository(story.storyId, source, existing?.version,
+      const count = await appendProjectRepository(story.storyId, source, folders,
         percent => setMessage(`กำลังนำเข้าโปรเจกต์ · ${percent}%`));
       setMessage(`นำเข้า ${count.toLocaleString()} รายการแล้ว เปิด HBTCity → สำเนาในโปรเจกต์`);
     } catch (error) { report(error); }
@@ -255,7 +256,7 @@ export default function TerminalWorkspace({ story, onStoryChange }: { story?: St
     const importCommand = !openCodeSelected && story && command.trim().match(/^sandbox-import(?:\s+(.+))?$/);
     if (importCommand) {
       setCommand('');
-      void importRepository(importCommand[1]?.trim() || importRoot);
+      setImportSource(importCommand[1]?.trim() || importRoot);
       return;
     }
     if (openCodeSelected) {
@@ -274,7 +275,7 @@ export default function TerminalWorkspace({ story, onStoryChange }: { story?: St
         title={connected ? 'เชื่อมต่อแล้ว' : 'ยังไม่เชื่อมต่อ'}>
         <span className={connected ? 'terminal-connected' : 'terminal-disconnected'} aria-hidden="true">●</span> เชื่อมต่อ
       </button>
-      {story && <button disabled={!connected || busy || !selected} onClick={() => void importRepository(importRoot)}
+      {story && <button disabled={!connected || busy || !selected} onClick={() => setImportSource(importRoot)}
         title={importRoot}>นำเข้าโปรเจกต์</button>}
       <button disabled={!connected || busy} onClick={() => void openProgram(QWEN_SESSION_KEY, QWEN_COMMAND)} title="เปิด Qwen3-1.7B ใน session แยก · 127.0.0.1:8080">เปิด Qwen3</button>
       <button onClick={() => setChatOpen(true)}>คุยกับ Qwen3</button>
@@ -345,6 +346,8 @@ export default function TerminalWorkspace({ story, onStoryChange }: { story?: St
     </form>
       </section>
     </div>
+    {importSource && <ImportFolderPicker source={importSource} onClose={() => setImportSource(undefined)}
+      onImport={(root, folders) => void importRepository(root, folders)} />}
     {copyText !== null && <div className="terminal-dialog-backdrop">
       <section className="terminal-dialog terminal-copy-dialog" role="dialog" aria-modal="true" aria-labelledby="terminal-copy-title"
         onKeyDown={event => { if (event.key === 'Escape') setCopyText(null); }}>
