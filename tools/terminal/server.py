@@ -3,6 +3,7 @@ import argparse
 import ast
 import base64
 import fcntl
+import hashlib
 import hmac
 import json
 import os
@@ -15,12 +16,14 @@ import shutil
 import stat
 import struct
 import subprocess
+import tempfile
 import termios
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 import uuid
+import zipfile
 
 BUFFER_SIZE = 1024 * 1024
 FILE_LIMIT = 32768
@@ -82,7 +85,7 @@ def read_file(body, default_root):
                 size=len(data))
 
 
-# HBTCity uses only committed objects. No shell, working-tree reads, or remote fetch.
+# HBTCity uses local Git without shell or remote fetch.
 def city_git(root, *args, literal=True):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_NO_LAZY_FETCH='1', GIT_NO_REPLACE_OBJECTS='1', GIT_TERMINAL_PROMPT='0',
@@ -92,13 +95,89 @@ def city_git(root, *args, literal=True):
         env=env, stderr=subprocess.DEVNULL, timeout=3)
 
 
-def city_snapshot(body, read=False, flow=False):
+def city_root(body):
     chosen = body.get('root', '~/W3_HB_team_BXCGICOG')
     if not isinstance(chosen, str) or not chosen.strip() or len(chosen) > 4096:
         raise ValueError('ระบุโฟลเดอร์ Git ใน Termux')
     root = Path(chosen).expanduser().resolve(strict=True)
     if not root.is_dir() or Path(os.fsdecode(city_git(root, 'rev-parse', '--show-toplevel').rstrip(b'\n'))).resolve() != root:
         raise ValueError('เลือกโฟลเดอร์รากของรีโป้ Git')
+    return root
+
+
+EXPORT_LIMIT = 64 * 1024 * 1024
+EXPORT_PAGE = 180000
+
+
+def city_export(body, action):
+    if action == 'export':
+        root = city_root(body)
+        key = uuid.uuid4().hex
+        archive = Path(tempfile.gettempdir()) / ('w3-city-' + key)
+        total = count = 0
+        deadline = time.monotonic() + 30
+        try:
+            with zipfile.ZipFile(archive, 'x', zipfile.ZIP_DEFLATED, compresslevel=1) as output:
+                for folder, dirs, files in os.walk(root):
+                    parent = Path(folder)
+                    dirs[:] = [name for name in sorted(dirs)
+                               if name != '.git' and not (parent / name).is_symlink()]
+                    if parent != root:
+                        output.writestr('repo/' + parent.relative_to(root).as_posix() + '/', b'')
+                        count += 1
+                    for name in sorted(files):
+                        if name == '.git' or (parent / name).is_symlink():
+                            continue
+                        path = city_local_path(root, (parent / name).relative_to(root).as_posix())
+                        if not path.is_file():
+                            continue
+                        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+                            info = os.fstat(stream.fileno())
+                            if not stat.S_ISREG(info.st_mode):
+                                continue
+                            if time.monotonic() > deadline or total + info.st_size > EXPORT_LIMIT or count >= 20000:
+                                raise ValueError('ชุดนำเข้าเกิน 64 MiB, 20,000 รายการ หรือใช้เวลานานเกินไป')
+                            data = stream.read(EXPORT_LIMIT - total + 1)
+                        total += len(data)
+                        if total > EXPORT_LIMIT:
+                            raise ValueError('ชุดนำเข้าเกิน 64 MiB')
+                        output.writestr('repo/' + path.relative_to(root).as_posix(), data)
+                        count += 1
+                    if count >= 20000 or time.monotonic() > deadline:
+                        raise ValueError('ชุดนำเข้าเกิน 20,000 รายการ หรือใช้เวลานานเกินไป')
+        except BaseException:
+            archive.unlink(missing_ok=True)
+            raise
+        expiry = threading.Timer(300, lambda: archive.unlink(missing_ok=True))
+        expiry.daemon = True
+        expiry.start()
+        return dict(key=key, root=str(root), bytes=archive.stat().st_size, count=count)
+
+    key = body.get('key')
+    if not isinstance(key, str) or not re.fullmatch(r'[a-f0-9]{32}', key):
+        raise ValueError('Invalid export key')
+    archive = Path(tempfile.gettempdir()) / ('w3-city-' + key)
+    if action == 'export-close':
+        archive.unlink(missing_ok=True)
+        return dict(ok=True)
+    offset = body.get('offset', 0)
+    if type(offset) is not int or offset < 0:
+        raise ValueError('Invalid export offset')
+    with archive.open('rb') as stream:
+        stream.seek(offset)
+        return dict(data=base64.b64encode(stream.read(EXPORT_PAGE)).decode('ascii'))
+
+
+def city_snapshot(body, read=False, flow=False, write=False):
+    root = city_root(body)
+    path = body.get('path', '')
+    if (not isinstance(path, str) or len(path) > 4096 or '\0' in path
+            or (path and any(part in ('', '.', '..') for part in path.split('/')))):
+        raise ValueError('Invalid Git path')
+    if body.get('working') is True:
+        return city_working(root, path, body, read, flow, write)
+    if write:
+        raise ValueError('เลือกชุดทดลองก่อนบันทึก')
     revision = body.get('revision', '')
     if revision and (not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision)):
         raise ValueError('Invalid Git revision')
@@ -107,10 +186,6 @@ def city_snapshot(body, read=False, flow=False):
     sha = city_git(root, 'rev-parse', '--verify', (revision or 'HEAD') + '^{commit}').decode().strip()
     if revision and revision != sha:
         raise ValueError('Invalid Git commit')
-    path = body.get('path', '')
-    if (not isinstance(path, str) or len(path) > 4096 or '\0' in path
-            or (path and any(part in ('', '.', '..') for part in path.split('/')))):
-        raise ValueError('Invalid Git path')
     if flow:
         return city_flow(root, sha, path)
     if read:
@@ -153,6 +228,10 @@ def city_snapshot(body, read=False, flow=False):
         rows.append(dict(path=full, kind='folder' if kind == 'tree' else 'file',
                          readable=mode in ('100644', '100755') and size.isdigit() and int(size) <= FILE_LIMIT))
     rows.sort(key=lambda x: (x['kind'] != 'folder', x['path'].casefold(), x['path']))
+    return city_page(root, sha, rows, offset)
+
+
+def city_page(root, sha, rows, offset):
     # Keep each response under the Android bridge's response limit even for long paths.
     page = []
     size = 0
@@ -164,6 +243,76 @@ def city_snapshot(body, read=False, flow=False):
     following = offset + len(page)
     return dict(root=str(root), revision=sha, entries=page, total=len(rows),
                 nextOffset=following if following < len(rows) else None)
+
+
+def city_local_path(root, path):
+    target = root / path
+    if '.git' in path.split('/') or target.resolve(strict=True) != target:
+        raise ValueError('พาธต้องอยู่ในชุดทดลองและเปิดผ่านไฟล์จริง')
+    return target
+
+
+def city_local_text(target):
+    fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('เลือกไฟล์ข้อความปกติ')
+        data = stream.read(FILE_LIMIT + 1)
+    if len(data) > FILE_LIMIT or b'\0' in data:
+        raise ValueError('เปิดได้เฉพาะไฟล์ข้อความ UTF-8 ขนาดไม่เกิน 32 KiB')
+    data.decode('utf-8-sig')
+    return data
+
+
+def city_working(root, path, body, read, flow, write):
+    target = city_local_path(root, path)
+    if flow:
+        return city_local_flow(root, path)
+    if read or write:
+        data = city_local_text(target)
+        version = hashlib.sha256(data).hexdigest()
+        if read:
+            return dict(content=data.decode('utf-8-sig'), version=version)
+        content = body.get('content')
+        if not isinstance(content, str) or '\0' in content:
+            raise ValueError('เนื้อหาต้องเป็นข้อความ')
+        new_data = content.encode('utf-8-sig' if data.startswith(b'\xef\xbb\xbf') else 'utf-8')
+        if len(new_data) > FILE_LIMIT:
+            raise ValueError('ไฟล์ใหญ่กว่า 32 KiB')
+        if body.get('version') != version:
+            raise ValueError('ไฟล์เปลี่ยนใน Termux แล้ว คัดลอกงานที่แก้ไว้แล้วเปิดไฟล์ใหม่')
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:
+            temp_path = Path(temp.name)
+        try:
+            temp_path.write_bytes(new_data)
+            temp_path.chmod(stat.S_IMODE(target.stat().st_mode))
+            if city_local_text(city_local_path(root, path)) != data:
+                raise ValueError('ไฟล์เปลี่ยนใน Termux ระหว่างบันทึก')
+            temp_path.replace(target)
+        finally:
+            temp_path.unlink(missing_ok=True)
+        return dict(version=hashlib.sha256(new_data).hexdigest())
+    query, offset = body.get('query', ''), body.get('offset', 0)
+    if not isinstance(query, str) or len(query) > 256 or type(offset) is not int or offset < 0:
+        raise ValueError('Invalid search')
+    rows = []
+    folders = os.walk(root) if query else [(target, [], [])]
+    for folder, directories, _ in folders:
+        directories[:] = [name for name in directories if name != '.git']
+        for item in Path(folder).iterdir():
+            name = item.relative_to(root).as_posix()
+            if item.name == '.git' or item.is_symlink() or query.casefold() not in name.casefold():
+                continue
+            try:
+                info = item.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            kind = 'folder' if stat.S_ISDIR(info.st_mode) else 'file'
+            rows.append(dict(path=name, kind=kind,
+                             readable=stat.S_ISREG(info.st_mode) and info.st_size <= FILE_LIMIT))
+    rows.sort(key=lambda row: (row['kind'] != 'folder', row['path'].casefold(), row['path']))
+    return city_page(root, '', rows, offset)
+
 
 FLOW_FILE_TYPES = ('.md', '.markdown', '.py', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs')
 FLOW_EDGE_LIMIT = 48
@@ -268,6 +417,65 @@ def flow_refs(path, content, known):
             dest = flow_path(parent, m[1], known, ('', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx', '/index.js'))
             if dest and dest != path:
                 yield dict(source=path, target=dest, kind='import', evidence=path, line=content.count('\n', 0, m.start()) + 1)
+
+
+def city_local_flow(root, path):
+    # Tracked and new non-ignored files participate in reference resolution.
+    raw = city_git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard')
+    known = set()
+    for item in raw.split(b'\0'):
+        try:
+            name = item.decode('utf-8')
+            if name and city_local_path(root, name).is_file():
+                known.add(name)
+        except (UnicodeError, ValueError, OSError, RuntimeError):
+            continue
+    known.add(path)
+    leaf = posixpath.basename(path)
+    stem = posixpath.splitext(leaf)[0]
+    tokens = {leaf, path, stem} - {''}
+    partial = False
+    try:
+        raw = city_git(root, 'grep', '--untracked', '-I', '-l', '-z', '-F', '--full-name',
+                       *(item for token in sorted(tokens) for item in ('-e', token)), '--',
+                       *(glob for suffix in FLOW_FILE_TYPES for glob in ('*' + suffix, '*' + suffix.upper())),
+                       literal=False)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        raw = b''
+    except subprocess.TimeoutExpired:
+        raw = b''
+        partial = True
+    picked = {name.decode('utf-8', errors='replace') for name in raw.split(b'\0')}
+    candidates = sorted((picked & known) - {path},
+                        key=lambda name: (posixpath.dirname(name) != posixpath.dirname(path), name))
+    hits = {}
+    partial = partial or len(candidates) > FLOW_SCAN_LIMIT
+    source_skipped = True
+    for candidate in [path, *candidates[:FLOW_SCAN_LIMIT]]:
+        if not candidate.lower().endswith(FLOW_FILE_TYPES):
+            continue
+        try:
+            content = city_local_text(city_local_path(root, candidate)).decode('utf-8-sig')
+        except (ValueError, OSError):
+            if candidate != path:
+                partial = True
+            continue
+        if candidate == path:
+            source_skipped = False
+        for edge in flow_refs(candidate, content, known):
+            if path in (edge['source'], edge['target']):
+                hits.setdefault((edge['source'], edge['target'], edge['kind']), edge)
+    edges = []
+    remaining = 150000
+    for edge in hits.values():
+        remaining -= len(json.dumps(edge))
+        if remaining < 0 or len(edges) >= FLOW_EDGE_LIMIT:
+            partial = True
+            break
+        edges.append(edge)
+    return dict(revision='', focus=path, edges=edges, partial=partial, sourceSkipped=source_skipped)
 
 
 def city_flow(root, sha, path):
@@ -451,10 +659,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ValueError('JSON object required')
             if self.command == 'GET' and url.path == '/health':
-                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['files-v1', 'hbtcity-v1', 'hbtcity-flow-v1']))
+                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['files-v1', 'hbtcity-v1', 'hbtcity-flow-v1', 'hbtcity-working-v1', 'hbtcity-export-v1']))
                 return
-            if self.command == 'POST' and url.path in ('/city/tree', '/city/file', '/city/flow'):
-                self.reply(200, city_snapshot(body, read=url.path == '/city/file', flow=url.path == '/city/flow'))
+            if self.command == 'POST' and url.path in ('/city/export', '/city/export-page', '/city/export-close'):
+                self.reply(200, city_export(body, url.path.rsplit('/', 1)[1]))
+                return
+            if self.command == 'POST' and url.path in ('/city/tree', '/city/file', '/city/flow', '/city/write'):
+                self.reply(200, city_snapshot(body, read=url.path == '/city/file', flow=url.path == '/city/flow', write=url.path == '/city/write'))
                 return
             if url.path == '/sessions':
                 with self.server.sessions_lock:

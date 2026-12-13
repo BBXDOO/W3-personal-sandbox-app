@@ -1,5 +1,6 @@
 """Exercise the actual HTTP/PTY entry points, including session continuity."""
 import base64
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import time
 import unittest
+import zipfile
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -126,6 +128,58 @@ class TerminalIntegration(unittest.TestCase):
         for request, token in ((dict(pinned,path='../token'),None),(dict(base,path='docs/core.md'),None),(dict(pinned,path='docs/core.md'),'wrong')):
             with self.assertRaises(HTTPError):
                 self.request('POST','/city/flow',request,token=token)
+
+    def test_city_export_copies_original_bytes_and_tree(self):
+        repo = self.root / 'export'
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        (repo / 'เขต' / 'empty').mkdir(parents=True)
+        payload = os.urandom(230000)
+        (repo / 'เขต' / 'data.bin').write_bytes(payload)
+        (repo / 'README.md').write_bytes(b'line\r\n')
+        (repo / 'outside').symlink_to(self.root / 'token')
+        imported = self.request('POST', '/city/export', dict(root=str(repo)))
+        data = bytearray()
+        while len(data) < imported['bytes']:
+            result = self.request('POST', '/city/export-page', dict(key=imported['key'], offset=len(data)))
+            page = base64.b64decode(result['data'])
+            self.assertTrue(page)
+            data.extend(page)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertEqual(set(archive.namelist()), {'repo/เขต/', 'repo/เขต/empty/', 'repo/เขต/data.bin', 'repo/README.md'})
+            self.assertEqual(archive.read('repo/เขต/data.bin'), payload)
+            self.assertEqual(archive.read('repo/README.md'), b'line\r\n')
+        self.request('POST', '/city/export-close', dict(key=imported['key']))
+        with self.assertRaises(HTTPError):
+            self.request('POST', '/city/export-page', dict(key=imported['key']))
+
+    def test_city_experiment_edits_and_reanalyzes_uncommitted_files(self):
+        repo = self.root / 'experiment'
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        (repo / 'ทดลอง').mkdir()
+        doc = repo / 'ทดลอง' / 'README.md'
+        doc.write_bytes(b'No links\r\n')
+        (repo / 'target.py').write_text('pass\n')
+        (repo / 'outside.md').symlink_to(self.root / 'token')
+        base = dict(root=str(repo), working=True)
+        entries = self.request('POST', '/city/tree', base)['entries']
+        self.assertEqual([row['path'] for row in entries], ['ทดลอง', 'target.py'])
+        file = dict(base, path='ทดลอง/README.md')
+        before = self.request('POST', '/city/file', file)
+        self.assertEqual(self.request('POST', '/city/flow', file)['edges'], [])
+        content = '[Target](../target.py)\r\n'
+        self.request('POST', '/city/write', dict(file, version=before['version'], content=content))
+        self.assertEqual(doc.read_bytes(), content.encode())
+        outgoing = self.request('POST', '/city/flow', file)['edges']
+        incoming = self.request('POST', '/city/flow', dict(base, path='target.py'))['edges']
+        self.assertEqual(outgoing, incoming)
+        self.assertEqual([(edge['target'], edge['line']) for edge in outgoing], [('target.py', 1)])
+        doc.write_text('External change')
+        with self.assertRaises(HTTPError):
+            self.request('POST', '/city/write', dict(file, version=before['version'], content='stale'))
+        self.assertEqual(doc.read_text(), 'External change')
+        self.assertEqual(self.request('POST', '/city/flow', file)['edges'], [])
+        with self.assertRaises(HTTPError):
+            self.request('POST', '/city/file', dict(base, path='outside.md'))
 
     def test_city_reads_pinned_local_git_only(self):
         repo = self.root / 'city'

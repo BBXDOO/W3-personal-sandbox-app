@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
-export type CityEdge = { source: string; target: string; kind: 'link' | 'import' | 'derived'; evidence: string; line: number };
+export type CityEdge = { source: string; target: string; kind: 'link' | 'import' | 'derived' | 'concept'; evidence: string; line: number };
 export type CityGraph = { focus: string; revision: string; edges: CityEdge[]; partial: boolean; sourceSkipped: boolean };
 const legend = {
   link: { text: 'ลิงก์เอกสาร', color: '#65bef5', dash: '5 5' },
   import: { text: 'การนำเข้าโค้ด', color: '#5ddeae', dash: '' },
+  concept: { text: 'คอนเซปต์', color: '#c8a5ff', dash: '8 4' },
   derived: { text: 'ที่มาของเอกสาร', color: '#f3ba70', dash: '2 4' },
 };
 const WIDTH = 164;
@@ -25,12 +26,12 @@ function rescale(p:Pose, z:number, from:Point={x:0,y:0}, to:Point=from):Pose {
 }
 const keyOf = (edge: CityEdge) => JSON.stringify([edge.source,edge.target,edge.kind]);
 
-export default function CityFlow({data,onSelect,onOpen}: {data:CityGraph;onSelect:(path:string)=>void;onOpen:(path:string)=>void}) {
+export default function CityFlow({data,onSelect,onOpen,onRemoveConcept}: {data:CityGraph;onSelect:(path:string)=>void;onOpen:(path:string)=>void;onRemoveConcept?:(edge:CityEdge)=>void}) {
   const prefix=useId();
   const canvas=useRef<SVGSVGElement>(null);
   const [size,setSize]=useState({width:350,height:370});
   const [pose,setPose]=useState<Pose>(home);
-  const [shown,setShown]=useState({link:true,import:true,derived:true});
+  const [shown,setShown]=useState({link:true,import:true,derived:true,concept:true});
   const [highlight,setHighlight]=useState<string>();
   const [selectedEdge,setSelectedEdge]=useState<CityEdge>();
   const points=useRef(new Map<number,Point>());
@@ -157,13 +158,18 @@ export default function CityFlow({data,onSelect,onOpen}: {data:CityGraph;onSelec
       {data.partial&&<p>แสดงบางส่วนเพื่อให้มือถือทำงานได้ลื่น ไม่ใช่รายการความสัมพันธ์ทั้งหมด</p>}
       {!data.edges.length&&<p>ไม่พบความสัมพันธ์ที่ยืนยันได้ในขอบเขตนี้</p>}
       {data.edges.length>0&&!edges.length&&<p>ชนิดเส้นที่เลือกไม่มีผลลัพธ์</p>}
-      {selectedEdge&&<p className="break-all" role="status">หลักฐาน: {selectedEdge.evidence}:{selectedEdge.line} · {legend[selectedEdge.kind].text}</p>}
+      {selectedEdge && edges.includes(selectedEdge) && <p className="break-all" role="status">
+        {selectedEdge.kind === 'concept' ? <>
+          {selectedEdge.evidence || 'เส้นคอนเซปต์'}{' '}
+          <button type="button" className={style} onClick={() => onRemoveConcept?.(selectedEdge)}>ลบเส้น</button>
+        </> : <>หลักฐาน {selectedEdge.evidence}:{selectedEdge.line} · {legend[selectedEdge.kind].text}</>}
+      </p>}
       <ul className="max-h-44 space-y-1 overflow-auto" aria-label="รายการหลักฐาน">
         {edges.map(e=><li key={keyOf(e)}><button type="button" className={style+' w-full break-all text-left'} onClick={()=>selectEdge(e)}>
-          <span style={{color:legend[e.kind].color}}>{baseName(e.source)} → {baseName(e.target)}</span> · {legend[e.kind].text} · บรรทัด {e.line}
+          <span style={{color:legend[e.kind].color}}>{baseName(e.source)} → {baseName(e.target)}</span> · {legend[e.kind].text} · {e.kind === 'concept' ? e.evidence : 'บรรทัด ' + e.line}
         </button></li>)}
       </ul>
-      <p className="text-xs text-slate-300">เส้นแสดงการอ้างอิงใน commit นี้ ไม่ใช่หลักฐานว่าข้อมูลไหลตอนรันจริง</p>
+      <p className="text-xs text-slate-300">เส้นอ้างอิงแสดงความสัมพันธ์จากไฟล์ เส้นคอนเซปต์แสดงแบบที่กำลังออกแบบ</p>
     </div>
   </section>;
 }

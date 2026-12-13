@@ -12,7 +12,7 @@ export interface TerminalBridge {
 
 export const terminalBridge = () => (window as Window & { AndroidBridge?: TerminalBridge }).AndroidBridge;
 
-export function terminalRequest<T>(method: 'GET' | 'POST', path: string, body = {}): Promise<T> {
+export function terminalRequest<T>(method: 'GET' | 'POST', path: string, body = {}, timeout = 10000): Promise<T> {
   const bridge = terminalBridge();
   if (!bridge?.terminalRequest) return Promise.reject(new Error('Terminal ใช้งานผ่านแอป Android รุ่นที่รองรับ'));
   const id = crypto.randomUUID();
@@ -31,7 +31,7 @@ export function terminalRequest<T>(method: 'GET' | 'POST', path: string, body = 
     const timer = window.setTimeout(() => {
       cleanup();
       reject(new Error('Terminal ไม่ตอบกลับ โปรดตรวจว่า Termux ยังทำงานอยู่'));
-    }, 10000);
+    }, timeout);
     window.addEventListener('w3-terminal-response', receive);
     try { bridge.terminalRequest(id, method, path, JSON.stringify(body)); }
     catch (error) { cleanup(); reject(error); }

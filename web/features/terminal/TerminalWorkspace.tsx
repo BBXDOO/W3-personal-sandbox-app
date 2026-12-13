@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { terminalBridge, terminalRequest } from './terminalClient';
+import { importProjectRepository, readProjectRepository } from '../hbtcity/projectRepository';
 import RepositoryPane from './RepositoryPane';
 import QwenChat from './QwenChat';
 import type { StoryPack } from '../../types';
@@ -233,8 +234,30 @@ export default function TerminalWorkspace({ story, onStoryChange }: { story?: St
   };
 
   const openCodeSelected = !!selected && window.localStorage?.getItem(OPENCODE_SESSION_KEY) === selected;
+  const importRepository = async (source: string) => {
+    if (!story || busy) return;
+    setBusy(true);
+    try {
+      const existing = await readProjectRepository(story.storyId);
+      if (existing && !window.confirm('นำเข้าใหม่และแทนที่สำเนาในโปรเจกต์นี้หรือไม่? การแก้ไฟล์ในสำเนาเดิมจะถูกแทนที่')) return;
+      setMessage('กำลังเตรียมไฟล์จาก Termux…');
+      const count = await importProjectRepository(story.storyId, source, existing?.version,
+        percent => setMessage(`กำลังนำเข้าโปรเจกต์ · ${percent}%`));
+      setMessage(`นำเข้า ${count.toLocaleString()} รายการแล้ว เปิด HBTCity → สำเนาในโปรเจกต์`);
+    } catch (error) { report(error); }
+    finally { setBusy(false); }
+  };
+  const importRoot = explorerFolder?.session === selected ? explorerFolder.root
+    : sessions.find(session => session.id === selected)?.cwd || '~';
+
   const submitCommand = () => {
     if (!connected || !selected) return;
+    const importCommand = !openCodeSelected && story && command.trim().match(/^sandbox-import(?:\s+(.+))?$/);
+    if (importCommand) {
+      setCommand('');
+      void importRepository(importCommand[1]?.trim() || importRoot);
+      return;
+    }
     if (openCodeSelected) {
       if (command.trim()) send(command);
       send('\r');
@@ -251,6 +274,8 @@ export default function TerminalWorkspace({ story, onStoryChange }: { story?: St
         title={connected ? 'เชื่อมต่อแล้ว' : 'ยังไม่เชื่อมต่อ'}>
         <span className={connected ? 'terminal-connected' : 'terminal-disconnected'} aria-hidden="true">●</span> เชื่อมต่อ
       </button>
+      {story && <button disabled={!connected || busy || !selected} onClick={() => void importRepository(importRoot)}
+        title={importRoot}>นำเข้าโปรเจกต์</button>}
       <button disabled={!connected || busy} onClick={() => void openProgram(QWEN_SESSION_KEY, QWEN_COMMAND)} title="เปิด Qwen3-1.7B ใน session แยก · 127.0.0.1:8080">เปิด Qwen3</button>
       <button onClick={() => setChatOpen(true)}>คุยกับ Qwen3</button>
       <button type="button" disabled={!connected || busy} onClick={() => void openProgram(OPENCODE_SESSION_KEY, OPENCODE_COMMAND)}>opencode</button>
