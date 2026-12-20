@@ -1,4 +1,4 @@
-W3 Personal Sandbox — Android v74 (0.74)
+W3 Personal Sandbox — Android v75 (0.75)
 
 ฐานพัฒนารวมอยู่ในรีโป้ BBXDOO/W3-personal-sandbox-app
 ซอร์ส React/TypeScript อยู่ใน web/ และ Android project อยู่ที่ root

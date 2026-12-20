@@ -58,7 +58,7 @@ class TerminalIntegration(unittest.TestCase):
             return json.load(response)
 
     def test_blender_fixed_request_only(self):
-        self.assertIn('w3pi-v1', self.request('GET', '/health')['capabilities'])
+        self.assertIn('w3pi-v2', self.request('GET', '/health')['capabilities'])
         for body, token, status in [({}, 'wrong', 401), ({'command': 'ignored'}, None, 400)]:
             with self.assertRaises(HTTPError) as error:
                 self.request('POST', '/w3pi', body, token)

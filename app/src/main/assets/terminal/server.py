@@ -682,14 +682,16 @@ class BlenderLauncher:
                 else:
                     raise ValueError('จอ :1 ยังไม่พร้อม ตรวจ Termux:X11 แล้วลองใหม่')
             try:
-                scale = subprocess.run(['termux-x11-preference', 'displayResolutionMode:scaled',
-                                        'displayScale:200'], timeout=5, cwd=home, capture_output=True)
-                self.scaled = scale.returncode == 0
+                scale = subprocess.run(['termux-x11-preference', 'displayResolutionMode:native'], timeout=5, cwd=home, capture_output=True)
+                # Older X11 ordered broadcasts report success as 2 with "Done".
+                self.scaled = scale.returncode == 0 or (scale.returncode == 2 and b"Done" in scale.stdout)
             except (OSError, subprocess.TimeoutExpired):
                 self.scaled = False
+            # Avoid doubling UI size on top of an existing scaled X11 desktop.
+            ui = ['--python-expr', 'import bpy; bpy.context.preferences.view.ui_scale = 2.0'] if self.scaled else []
             self.process = subprocess.Popen(
                 ['proot-distro', 'login', 'w3pi', '--shared-tmp', '--',
-                 'env', 'DISPLAY=:1', 'LIBGL_ALWAYS_SOFTWARE=1', 'blender'], **options)
+                 'env', 'DISPLAY=:1', 'LIBGL_ALWAYS_SOFTWARE=1', 'blender', *ui], **options)
             try:
                 self.process.wait(timeout=1.2)
             except subprocess.TimeoutExpired:
@@ -747,7 +749,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ValueError('JSON object required')
             if self.command == 'GET' and url.path == '/health':
-                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['w3pi-v1', 'files-v1', 'hbtcity-v1', 'hbtcity-flow-v1', 'hbtcity-working-v1', 'hbtcity-export-v1', 'hbtcity-export-folders-v1']))
+                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['w3pi-v2', 'files-v1', 'hbtcity-v1', 'hbtcity-flow-v1', 'hbtcity-working-v1', 'hbtcity-export-v1', 'hbtcity-export-folders-v1']))
                 return
             if self.command == 'POST' and url.path == '/w3pi':
                 if body:

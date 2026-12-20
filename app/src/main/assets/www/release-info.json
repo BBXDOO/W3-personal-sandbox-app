@@ -1,9 +1,9 @@
 {
   "schema": "w3.sandbox.manual-release.v1",
-  "versionCode": 74,
-  "versionName": "0.74",
-  "manualSha256": "c7b5be8b6f473663de49e71ba749cbbda3991c9938d6e380dfde81d14b8848ef",
-  "sourceSha256": "1e4995efa3f5c4358db42620f82143fb48cdc01239836fe14d9a9f95cb0160b7",
+  "versionCode": 75,
+  "versionName": "0.75",
+  "manualSha256": "a4d0996a19d6d2c0e31a6cc26bba1b79636066d87bf42438f1890e0c879ffc85",
+  "sourceSha256": "21d2361f99a6d3b53be692f0e77af0d75884c4dace349fca32d5b98eed0b3fc7",
   "menus": [
     "home",
     "story",

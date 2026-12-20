@@ -189,7 +189,7 @@ final class TerminalTransport {
             org.json.JSONArray capabilities = health.optJSONArray("capabilities");
             boolean supported = false;
             if (capabilities != null) for (int i = 0; i < capabilities.length(); i++)
-                if ("w3pi-v1".equals(capabilities.optString(i))) supported = true;
+                if ("w3pi-v2".equals(capabilities.optString(i))) supported = true;
             if (!supported) {
                 blenderMessage("บริการ Terminal รุ่นเดิมยังทำงานอยู่ บันทึกงานทุก shell แล้วกด Ctrl+C ที่แท็บบริการเดิมใน Termux ก่อนกลับมาแตะ W3PI เพื่อเริ่มรุ่นใหม่", false);
                 return;
@@ -204,7 +204,7 @@ final class TerminalTransport {
                     if (screen == null) throw new IllegalStateException();
                     activity.startActivity(screen);
                     if (!result.optBoolean("scaled"))
-                        android.widget.Toast.makeText(activity, "ปรับขนาดอัตโนมัติไม่ได้ ดูวิธีตั้ง 200% ในคู่มือ W3PI", android.widget.Toast.LENGTH_LONG).show();
+                        android.widget.Toast.makeText(activity, "ปรับจออัตโนมัติไม่ได้ ดูวิธีตั้ง native ในคู่มือ W3PI", android.widget.Toast.LENGTH_LONG).show();
                 } catch (RuntimeException error) {
                     blenderMessage("สลับไปเปิด Termux:X11 เพื่อดู Blender", false);
                 }
