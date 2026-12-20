@@ -649,12 +649,72 @@ class Session:
                 pass
 
 
+class BlenderLauncher:
+    """One W3PI session per local service. No command or path comes from the client."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.process = None
+        self.display = None
+        self.scaled = False
+
+    def launch(self):
+        with self.lock:
+            if self.process is not None and self.process.poll() is None:
+                return dict(state='existing', scaled=self.scaled)
+            for tool in ('termux-x11', 'proot-distro'):
+                if not shutil.which(tool):
+                    raise ValueError('ไม่พบ ' + tool + ' ใน Termux ดูคู่มือ W3PI')
+            prefix = Path(os.environ.get('PREFIX', '/data/data/com.termux/files/usr'))
+            sock = prefix / 'tmp/.X11-unix/X1'
+            home = Path.home()
+            options = dict(cwd=home, stdin=subprocess.DEVNULL, start_new_session=True)
+            if not self.display_ready(sock):
+                if self.display is None or self.display.poll() is not None:
+                    if not all(shutil.which(t) for t in ('dbus-launch', 'xfce4-session')):
+                        raise ValueError('ต้องติดตั้ง xfce ใน Termux ก่อน')
+                    self.display = subprocess.Popen(
+                        ['termux-x11', ':1', '-xstartup', 'dbus-launch --exit-with-session xfce4-session'],
+                        **options)
+                for _ in range(60):
+                    if self.display_ready(sock):
+                        break
+                    time.sleep(.15)
+                else:
+                    raise ValueError('จอ :1 ยังไม่พร้อม ตรวจ Termux:X11 แล้วลองใหม่')
+            try:
+                scale = subprocess.run(['termux-x11-preference', 'displayResolutionMode:scaled',
+                                        'displayScale:200'], timeout=5, cwd=home, capture_output=True)
+                self.scaled = scale.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                self.scaled = False
+            self.process = subprocess.Popen(
+                ['proot-distro', 'login', 'w3pi', '--shared-tmp', '--',
+                 'env', 'DISPLAY=:1', 'LIBGL_ALWAYS_SOFTWARE=1', 'blender'], **options)
+            try:
+                self.process.wait(timeout=1.2)
+            except subprocess.TimeoutExpired:
+                return dict(state='started', scaled=self.scaled)
+            raise ValueError('Blender ปิดทันที ตรวจห้อง w3pi และคำสั่ง blender ใน Termux')
+
+    @staticmethod
+    def display_ready(path):
+        import socket
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(.15)
+                client.connect(str(path))
+                return True
+        except OSError:
+            return False
+
+
 class TerminalServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, token):
         super().__init__(address, Handler)
         self.token = token
+        self.blender = BlenderLauncher()
         self.sessions = {}
         self.sessions_lock = threading.Lock()
 
@@ -687,7 +747,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ValueError('JSON object required')
             if self.command == 'GET' and url.path == '/health':
-                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['files-v1', 'hbtcity-v1', 'hbtcity-flow-v1', 'hbtcity-working-v1', 'hbtcity-export-v1', 'hbtcity-export-folders-v1']))
+                self.reply(200, dict(ok=True, service='w3-terminal', protocol=1, capabilities=['w3pi-v1', 'files-v1', 'hbtcity-v1', 'hbtcity-flow-v1', 'hbtcity-working-v1', 'hbtcity-export-v1', 'hbtcity-export-folders-v1']))
+                return
+            if self.command == 'POST' and url.path == '/w3pi':
+                if body:
+                    raise ValueError('W3PI takes no parameters')
+                self.reply(200, self.server.blender.launch())
                 return
             if self.command == 'POST' and url.path in ('/city/export', '/city/export-page', '/city/export-close'):
                 self.reply(200, city_export(body, url.path.rsplit('/', 1)[1]))

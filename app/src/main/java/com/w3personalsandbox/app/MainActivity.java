@@ -115,6 +115,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void openOpenCodeChat() {
             runOnUiThread(() -> startActivity(new Intent(MainActivity.this, OpenCodeActivity.class)));
         }
+        @JavascriptInterface public void openBlender() { terminalTransport.openBlender(); }
         @JavascriptInterface public void openTermux() { terminalTransport.openTermux(); }
         @JavascriptInterface public void copyTerminalText(String text) {
             runOnUiThread(() -> {

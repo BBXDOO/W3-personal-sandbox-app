@@ -54,6 +54,11 @@ export const TopBar: React.FC<TopBarProps> = ({ navigationCollapsed, onToggleNav
           </div>
         </div>
       </div>
+      <button className="ps-w3pi" type="button" aria-label="W3PI เปิด Blender" title="เปิด Blender ผ่าน Termux:X11" onClick={() => {
+        const bridge = (window as unknown as { AndroidBridge?: { openBlender?: () => void } }).AndroidBridge;
+        if (bridge?.openBlender) bridge.openBlender();
+        else alert('เปิด W3PI ได้ในแอป Sandbox บน Android รุ่น 0.74 ขึ้นไป');
+      }}>W3PI</button>
       {guideOpen && <div className="fixed inset-0 z-[9999] bg-black/80 p-3 md:p-8 flex items-center justify-center" onClick={() => setGuideOpen(false)}>
         <section role="dialog" aria-modal="true" aria-label="คู่มือภาษาไทย" className="ps-dialog max-w-3xl w-full max-h-[85vh] flex flex-col text-slate-100 rounded-2xl border shadow-2xl" onClick={event => event.stopPropagation()}>
           <div className="p-4 border-b border-white/10 flex items-center justify-between"><h2 className="font-bold">คู่มือภาษาไทย</h2><button onClick={() => setGuideOpen(false)} className="p-2">ปิด ✕</button></div>

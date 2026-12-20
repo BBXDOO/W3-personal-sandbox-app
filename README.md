@@ -1,4 +1,6 @@
-# W3 Personal Sandbox — v73 (0.73)
+# W3 Personal Sandbox — v74 (0.74)
+
+v74 เพิ่มปุ่ม W3PI ที่แถบบนของหน้าแก้ไข เปิด Blender จาก Debian `w3pi` ผ่านบริการ Terminal และ Termux:X11 ที่ขนาด 200% ดูวิธีเตรียมบริการใน [คู่มือ](USER_GUIDE_TH.md)
 
 ฐานพัฒนา Personal Sandbox รวมซอร์ส React/TypeScript และ Android ไว้ในรีโป้นี้
 

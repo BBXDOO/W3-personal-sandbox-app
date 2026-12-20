@@ -86,6 +86,23 @@ input::placeholder, textarea::placeholder { color: var(--text-dim); opacity: .65
 .ps-brand { min-width: 0; font: 700 10px/1.35 var(--font-sans); letter-spacing: .04em; white-space: nowrap; color: var(--text); text-align: left; }
 .ps-brand small { display: block; font: 7px/1.5 ui-monospace, monospace; letter-spacing: .09em; color: var(--accent); }
 .ps-brand-long { display: none; }
+.ps-topbar .ps-w3pi {
+  flex: 0 0 auto; min-width: 52px; min-height: 34px; padding: 4px 7px;
+  border: 1px solid #ffda75; border-radius: 8px; background: #ffcf58;
+  color: #252114; font: 700 13px/1.2 var(--font-sans); letter-spacing: .03em;
+}
+.ps-w3pi:active { transform: translateY(1px); }
+@media (max-width: 374px) {
+  .ps-topbar .ps-topbar-actions { gap: 3px; }
+  .ps-topbar .ps-topbar-actions > button { padding-inline: 4px; }
+  .ps-brand small { max-width: 64px; overflow: hidden; }
+}
+@media (max-width: 344px) {
+  .ps-topbar .ps-brand { font-size: 9px; letter-spacing: 0; }
+  .ps-topbar .ps-brand small { display: none; }
+  .ps-topbar .ps-topbar-actions { gap: 2px; }
+  .ps-topbar .ps-menu-toggle { flex-shrink: 0; }
+}
 .ps-topbar-actions { display: flex; gap: 5px; align-items: center; }
 .ps-topbar-actions > button { min-height: 28px; height: 28px; min-width: 28px; width: auto; padding: 4px 7px; border-radius: 7px; font-size: 10px; white-space: nowrap; }
 .ps-topbar-actions > button:not(.ps-button) { background: var(--surface); color: var(--text-dim); border: 1px solid var(--border); box-shadow: var(--shadow-raised); }

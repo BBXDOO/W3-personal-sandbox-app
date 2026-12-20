@@ -1,4 +1,4 @@
-import{r as R,j as d,e as Ps,g as Mn}from"./index-B7g4gBa0.js";import{a as ye,t as ws,c as Ln}from"./projectRepository-DQEntBKs.js";/**
+import{r as R,j as d,e as Ps,g as Mn}from"./index-_NhNaE-X.js";import{a as ye,t as ws,c as Ln}from"./projectRepository-DQEntBKs.js";/**
  * Copyright (c) 2014-2024 The xterm.js authors. All rights reserved.
  * @license MIT
  *

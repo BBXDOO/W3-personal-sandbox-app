@@ -34,3 +34,8 @@ assert.match(css, /\.terminal-three-panes\s*\{[^}]*display:\s*grid/);
 assert.match(css, /\.repository-panes\s*\{[^}]*grid-template-columns:/);
 assert.match(css, /\.terminal-pane-divider\s*\{[^}]*touch-action:\s*none/);
 console.log('Three-pane layout: Explorer, file viewer, bottom shell, resize and collapse controls passed');
+
+import { TopBar } from '../features/editor/TopBar';
+const topBar = renderToStaticMarkup(<TopBar {...({} as React.ComponentProps<typeof TopBar>)} />);
+assert.match(topBar, /ps-brand-group[\s\S]*aria-label="W3PI เปิด Blender"[\s\S]*ps-topbar-actions/);
+assert.ok(topBar.includes('w3-check-update'));

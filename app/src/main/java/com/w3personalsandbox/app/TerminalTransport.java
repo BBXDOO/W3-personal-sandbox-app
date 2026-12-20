@@ -124,6 +124,110 @@ final class TerminalTransport {
         });
     }
 
+    private final AtomicBoolean openingBlender = new AtomicBoolean();
+    private final ExecutorService blenderWorker = Executors.newSingleThreadExecutor();
+
+    void openBlender() {
+        activity.runOnUiThread(() -> {
+            if (disposed || !openingBlender.compareAndSet(false, true)) return;
+            if (activity.getPackageManager().getLaunchIntentForPackage("com.termux.x11") == null) {
+                blenderMessage("ไม่พบ Termux:X11 โปรดติดตั้งและเปิดแอปก่อน", false);
+                return;
+            }
+            android.widget.Toast.makeText(activity, "W3PI กำลังเชื่อมจอ Blender…", android.widget.Toast.LENGTH_SHORT).show();
+            blenderWorker.execute(() -> launchBlender(true));
+        });
+    }
+
+    private void blenderMessage(String message, boolean offerSetup) {
+        activity.runOnUiThread(() -> {
+            openingBlender.set(false);
+            if (disposed || activity.isFinishing()) return;
+            android.app.AlertDialog.Builder dialog = new android.app.AlertDialog.Builder(activity)
+                .setTitle("W3PI · Blender").setMessage(message).setNegativeButton("ปิด", null);
+            if (offerSetup) dialog.setPositiveButton("คัดลอกและเปิด Termux", (d, which) -> copySetupAndOpenTermux());
+            dialog.show();
+        });
+    }
+
+    private void offerBlenderSetup() {
+        blenderMessage("ต้องเริ่มบริการ Terminal ก่อน เปิดหน้าต่างใหม่ใน Termux แล้ววางคำสั่งที่คัดลอก กด Enter รอให้บริการเริ่ม จากนั้นกลับมาแตะ W3PI อีกครั้ง เก็บคำสั่งนี้ไว้เฉพาะเครื่องของคุณ", true);
+    }
+
+    private void launchBlender(boolean canStart) {
+        try {
+            JSONObject health;
+            try {
+                health = exchange("GET", "/health", "{}");
+            } catch (java.net.ConnectException offline) {
+                if (!canStart || !supportsRunCommand()
+                    || activity.checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                    offerBlenderSetup();
+                    return;
+                }
+                Intent command = terminalServiceIntent();
+                activity.runOnUiThread(() -> {
+                    if (disposed) return;
+                    try {
+                        activity.startService(command);
+                        blenderWorker.execute(() -> {
+                            for (int i = 0; i < 24 && !disposed; i++) {
+                                try {
+                                    Thread.sleep(350);
+                                    exchange("GET", "/health", "{}");
+                                    launchBlender(false);
+                                    return;
+                                } catch (InterruptedException stopped) { return; }
+                                catch (Exception waiting) { /* Termux starting */ }
+                            }
+                            if (!disposed) offerBlenderSetup();
+                        });
+                    } catch (RuntimeException denied) { offerBlenderSetup(); }
+                });
+                return;
+            }
+            org.json.JSONArray capabilities = health.optJSONArray("capabilities");
+            boolean supported = false;
+            if (capabilities != null) for (int i = 0; i < capabilities.length(); i++)
+                if ("w3pi-v1".equals(capabilities.optString(i))) supported = true;
+            if (!supported) {
+                blenderMessage("บริการ Terminal รุ่นเดิมยังทำงานอยู่ บันทึกงานทุก shell แล้วกด Ctrl+C ที่แท็บบริการเดิมใน Termux ก่อนกลับมาแตะ W3PI เพื่อเริ่มรุ่นใหม่", false);
+                return;
+            }
+            JSONObject result = exchange("POST", "/w3pi", "{}");
+            activity.runOnUiThread(() -> {
+                openingBlender.set(false);
+                if (disposed || activity.isFinishing()) return;
+                if (!activity.hasWindowFocus()) return;
+                try {
+                    Intent screen = activity.getPackageManager().getLaunchIntentForPackage("com.termux.x11");
+                    if (screen == null) throw new IllegalStateException();
+                    activity.startActivity(screen);
+                    if (!result.optBoolean("scaled"))
+                        android.widget.Toast.makeText(activity, "ปรับขนาดอัตโนมัติไม่ได้ ดูวิธีตั้ง 200% ในคู่มือ W3PI", android.widget.Toast.LENGTH_LONG).show();
+                } catch (RuntimeException error) {
+                    blenderMessage("สลับไปเปิด Termux:X11 เพื่อดู Blender", false);
+                }
+            });
+        } catch (Exception error) {
+            blenderMessage("เปิดไม่สำเร็จ ตรวจหน้าบริการ Termux และคู่มือ W3PI\n" + error.getMessage(), false);
+        }
+    }
+
+    private Intent terminalServiceIntent() throws Exception {
+        String script = setupCommand();
+        Intent intent = new Intent("com.termux.RUN_COMMAND");
+        intent.setClassName("com.termux", "com.termux.app.RunCommandService");
+        intent.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+        intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[]{"-s"});
+        intent.putExtra("com.termux.RUN_COMMAND_STDIN", script);
+        // A background command receives stdin through a pipe, without echoing
+        // bootstrap credentials into a visible terminal transcript.
+        intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
+        intent.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "W3 Sandbox Terminal");
+        return intent;
+    }
+
     private void startServer() {
         try {
             // Reopening the panel reuses the authenticated service and its running sessions.
@@ -133,16 +237,7 @@ final class TerminalTransport {
             return;
         } catch (Exception unavailable) { /* Start the packaged backend through Termux. */ }
         try {
-            String script = setupCommand();
-            Intent intent = new Intent("com.termux.RUN_COMMAND");
-            intent.setClassName("com.termux", "com.termux.app.RunCommandService");
-            intent.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
-            intent.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[]{"-s"});
-            intent.putExtra("com.termux.RUN_COMMAND_STDIN", script);
-            // A background command receives stdin through a pipe, without echoing
-            // bootstrap credentials into a visible terminal transcript.
-            intent.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
-            intent.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "W3 Sandbox Terminal");
+            Intent intent = terminalServiceIntent();
             activity.runOnUiThread(() -> {
                 try {
                     activity.startService(intent);
@@ -205,7 +300,7 @@ final class TerminalTransport {
     private JSONObject exchange(String method, String path, String body) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL("http://127.0.0.1:8766" + path).openConnection();
         connection.setConnectTimeout(2000);
-        connection.setReadTimeout("/city/export".equals(path) ? 35000 : ("/city/flow".equals(path) ? 8000 : 4000));
+        connection.setReadTimeout("/w3pi".equals(path) ? 30000 : "/city/export".equals(path) ? 35000 : ("/city/flow".equals(path) ? 8000 : 4000));
         connection.setInstanceFollowRedirects(false);
         connection.setRequestMethod(method);
         connection.setRequestProperty("Authorization", "Bearer " + token);
@@ -251,5 +346,5 @@ final class TerminalTransport {
         activity.runOnUiThread(() -> { if (!disposed && !activity.isFinishing()) webView.evaluateJavascript(js, null); });
     }
 
-    void dispose() { disposed = true; requests.shutdownNow(); }
+    void dispose() { disposed = true; requests.shutdownNow(); blenderWorker.shutdownNow(); }
 }

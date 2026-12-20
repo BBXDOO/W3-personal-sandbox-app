@@ -57,6 +57,13 @@ class TerminalIntegration(unittest.TestCase):
         with urlopen(request, timeout=5) as response:
             return json.load(response)
 
+    def test_blender_fixed_request_only(self):
+        self.assertIn('w3pi-v1', self.request('GET', '/health')['capabilities'])
+        for body, token, status in [({}, 'wrong', 401), ({'command': 'ignored'}, None, 400)]:
+            with self.assertRaises(HTTPError) as error:
+                self.request('POST', '/w3pi', body, token)
+            self.assertEqual(error.exception.code, status)
+
     def wait_output(self, session, marker, offset=0):
         output = b''
         for _ in range(150):
